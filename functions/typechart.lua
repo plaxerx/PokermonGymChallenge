@@ -1,8 +1,77 @@
 -- Type matchup behaviour for the Poke League.
 
+--- Past the ninth Champion each ante draws a Leader, Elite Four member or Champion from all nine regions, without
+--- repeats until every one has been drawn; picks are kept per ante, so showing one never rerolls it.
+local function endless_pick(a)
+  if not G.GAME then return nil end
+  G.GAME.poke_endless_picks = G.GAME.poke_endless_picks or {}
+  local pick = G.GAME.poke_endless_picks[a]
+  if pick then return pick end
+  local bag = G.GAME.poke_endless_bag
+  if not bag or #bag == 0 then
+    bag = {}
+    for gen = 1, POKE_LEAGUE_GENS do
+      local region = POKE_LEAGUE_ROSTER[gen]
+      for within = 1, #((region and region.entries) or {}) do bag[#bag + 1] = { gen = gen, within = within } end
+    end
+    pseudoshuffle(bag, pseudoseed('poke_endless_bag' .. a))
+  end
+  -- The ante in play keeps a League Boss already chosen for it (a save from before Endless drew at random).
+  local chosen = a == (G.GAME.round_resets and G.GAME.round_resets.ante)
+    and G.GAME.round_resets.blind_choices and G.GAME.round_resets.blind_choices.Boss
+  for i, v in ipairs(bag) do
+    local entry = POKE_LEAGUE_ROSTER[v.gen].entries[v.within]
+    if chosen and entry and (PGC_BLIND_PREFIX or 'bl_pgc_') .. entry.key == chosen then
+      pick = table.remove(bag, i)
+      break
+    end
+  end
+  pick = pick or table.remove(bag)
+  G.GAME.poke_endless_bag = bag
+  G.GAME.poke_endless_picks[a] = pick
+  return pick
+end
+
+--- A Boss reroll in Endless swaps the ante's Leader for the next one in the bag, never the same one again.
+poke_endless_reroll = function(ante)
+  if not (G.GAME and G.GAME.poke_endless_picks) then return end
+  local old = G.GAME.poke_endless_picks[ante]
+  G.GAME.poke_endless_picks[ante] = nil
+  local new = endless_pick(ante)
+  if old and new and old.gen == new.gen and old.within == new.within then
+    G.GAME.poke_endless_picks[ante] = nil
+    endless_pick(ante)
+  end
+end
+
+--- Endless Small and Big trainers each take their own type, different from each other and from the Leader.
+poke_endless_trainer_types = function(ante)
+  local a = ante or (G.GAME and G.GAME.round_resets and G.GAME.round_resets.ante) or 1
+  if not G.GAME or a <= POKE_LEAGUE_LAST_ANTE then return nil end
+  G.GAME.poke_endless_trainers = G.GAME.poke_endless_trainers or {}
+  local got = G.GAME.poke_endless_trainers[a]
+  if got then return got.small, got.big end
+  local entry = poke_league_entry(a)
+  local types = {}
+  for t in pairs(POKE_TRAINER_CLASSES) do
+    if not entry or (t ~= entry.gym_type and t ~= entry.gym_type2) then types[#types + 1] = t end
+  end
+  table.sort(types)
+  pseudoshuffle(types, pseudoseed('poke_endless_trainers' .. a))
+  got = { small = types[1], big = types[2] }
+  G.GAME.poke_endless_trainers[a] = got
+  return got.small, got.big
+end
+
 --- The roster entry for an absolute ante, or nil if that generation has none.
 poke_league_entry = function(ante)
   local a = math.max(1, ante or 1)
+  if a > POKE_LEAGUE_LAST_ANTE then
+    local pick = endless_pick(a)
+    local region = pick and POKE_LEAGUE_ROSTER[pick.gen]
+    if not region then return nil end
+    return region.entries[pick.within], pick.gen, pick.within
+  end
   local within = ((a - 1) % POKE_LEAGUE_ANTES) + 1
   local gen = poke_league_generation(a)
   local region = POKE_LEAGUE_ROSTER[gen]
@@ -13,6 +82,10 @@ end
 --- Which generation a given ante falls in.
 poke_league_generation = function(ante)
   local a = ante or (G.GAME and G.GAME.round_resets and G.GAME.round_resets.ante) or 1
+  if a > POKE_LEAGUE_LAST_ANTE then
+    local pick = endless_pick(a)
+    return pick and pick.gen or 1
+  end
   if not poke_league_gen_for_step then return 1 end
   return poke_league_gen_for_step(math.floor((math.max(1, a) - 1) / POKE_LEAGUE_ANTES))
 end
@@ -422,6 +495,15 @@ end
 
 --- The types being fought this ante.
 poke_league_ante_types = function(ante)
+  -- In Endless the Small and Big Blinds fight with their own trainers' types, not the Leader's.
+  if (ante or 0) > POKE_LEAGUE_LAST_ANTE then
+    local blind = G.GAME.blind and G.GAME.blind.config and G.GAME.blind.config.blind
+    local key = blind and blind.key
+    if key == 'bl_small' or key == 'bl_big' then
+      local small, big = poke_endless_trainer_types(ante)
+      return (key == 'bl_small' and small or big), nil
+    end
+  end
   local entry = poke_league_entry(ante)
   if not entry then return nil end
   if entry.role == 'champion' then return G.GAME.poke_champ_type, nil end

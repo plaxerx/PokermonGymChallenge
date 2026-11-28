@@ -10,7 +10,7 @@
     "badge_colour": "C9A227",
     "badge_text_colour": "26222E",
     "display_name": "Gym Challenge",
-    "version": "0.1.0",
+    "version": "0.2.0-alpha",
     "dependencies": [
         "Steamodded (>=26.829.0)",
         "Pokermon (>=3.9.1)"

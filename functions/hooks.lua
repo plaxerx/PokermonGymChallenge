@@ -52,7 +52,9 @@ function reset_blinds()
   local entry = G.GAME.modifiers and G.GAME.modifiers.poke_league
     and poke_league_entry and poke_league_entry(G.GAME.round_resets.ante)
 
-  if entry and (entry.role == 'elite' or entry.role == 'champion') then
+  -- In Endless every ante keeps its two trainers, whoever the Leader drawn is.
+  local endless = (G.GAME.round_resets.ante or 0) > POKE_LEAGUE_LAST_ANTE
+  if entry and not endless and (entry.role == 'elite' or entry.role == 'champion') then
     states.Small = 'Hide'
     states.Big = 'Hide'
     G.GAME.blind_on_deck = 'Boss'
@@ -75,6 +77,16 @@ function ease_ante(mod)
       return true
     end
   }))
+end
+
+-- A Boss reroll (Boss Tag, Director's Cut, Retcon) asks for a new Boss; in Endless that draws a new Leader.
+local poke_reroll_boss_ref = G.FUNCS.reroll_boss
+G.FUNCS.reroll_boss = function(e)
+  local endless = G.GAME and G.GAME.poke_endless_started
+  if endless and poke_endless_reroll then poke_endless_reroll(G.GAME.round_resets.ante) end
+  local ret = poke_reroll_boss_ref(e)
+  if endless and poke_blind_names_sync then poke_blind_names_sync() end
+  return ret
 end
 
 -- SMODS draws every Blind through get_new_blind; the League owns the Boss slot.
@@ -157,6 +169,7 @@ end
 
 -- Immunity covers the whole ante, not just the Boss.
 function SMODS.current_mod.set_debuff(card)
+  if poke_hp_fairy_immune and poke_hp_fairy_immune(card) then return 'prevent_debuff' end
   if G.GAME and G.GAME.poke_gym_active and G.GAME.poke_gym_t1
       and card.area == G.jokers then
     if poke_type_multiplier(card, G.GAME.poke_gym_t1, G.GAME.poke_gym_t2) == 0 then
@@ -192,8 +205,8 @@ function SMODS.current_mod.calculate(self, context)
 
   -- Excluded vouchers carry no weight in SMODS's weighted pools.
   if context.modify_weights and context.pool and POKE_EXCLUDED_VOUCHERS then
-    for _, key in ipairs(POKE_EXCLUDED_VOUCHERS) do
-      if context.pool[key] then context.pool[key].weight = 0 end
+    for key in pairs(POKE_EXCLUDED_VOUCHERS) do
+      if context.pool[key] and poke_voucher_held_back(key) then context.pool[key].weight = 0 end
     end
     -- PC Box and Shiny Charm.
     if context.pool.e_negative then context.pool.e_negative.weight = context.pool.e_negative.weight * (G.GAME.poke_negative_mult or 1) end
@@ -202,11 +215,17 @@ function SMODS.current_mod.calculate(self, context)
 
   if context.create_shop_card then return poke_legendary_shop_flags(context) end
 
+  local hidden_power = poke_hp_calculate and poke_hp_calculate(context)
+  if hidden_power then return hidden_power end
+
   if context.debuff_hand and poke_league_hand_banned(context.scoring_name) then
     return { debuff = true, debuff_text = localize('poke_hand_banned') }
   end
 
   if context.before and not context.blueprint then poke_league_record_hand() end
+
+  -- Counter reads how far this Ante's Blinds were overkilled.
+  if context.end_of_round and poke_gym_track_excess then poke_gym_track_excess() end
 
   if context.setting_blind or context.drawing_cards then
     if poke_gym_sync then poke_gym_sync() end
@@ -218,10 +237,12 @@ function SMODS.current_mod.calculate(self, context)
     if poke_cash_out_label_sync then poke_cash_out_label_sync() end
 
     if poke_league_transition_pending and poke_league_transition_pending() then
-      -- The button does not exist yet when round_eval fires.
-      G.E_MANAGER:add_event(Event({ trigger = 'after', delay = 0.5, func = function()
-        if poke_cash_out_popup then poke_cash_out_popup() end
-        return true
+      -- The button is built by a later event, so this polls each frame (without blocking the queue) until it exists.
+      local tries = 0
+      G.E_MANAGER:add_event(Event({ trigger = 'after', delay = 0.5, blocking = false, func = function()
+        tries = tries + 1
+        if not poke_league_transition_pending() or tries > 1200 then return true end
+        return poke_cash_out_popup and poke_cash_out_popup() or false
       end }))
       G.E_MANAGER:add_event(Event({ trigger = 'after', delay = 0.4, func = function()
         -- Anchored to the score screen, not G.play.
@@ -271,10 +292,32 @@ function create_UIBox_current_hand_row(handname, simple, in_collection)
   return row
 end
 
--- Run the save migration once the run exists.
+-- Blind:load keeps a reloaded Boss's flag into the next Small and Big Blind; boss and last_blind follow the slot played.
+local pgc_set_blind = Blind.set_blind
+function Blind:set_blind(blind, reset, silent)
+  local ret = pgc_set_blind(self, blind, reset, silent)
+  if blind and not reset then
+    self.boss = string.lower(G.GAME.blind_on_deck or '') == 'boss' or nil
+    G.GAME.last_blind = G.GAME.last_blind or {}
+    G.GAME.last_blind.boss = self.boss
+    G.GAME.last_blind.name = self.name
+  end
+  return ret
+end
+
+-- Run the save migration once the run exists; a new run takes Nuzlocke Mode from the config and keeps it.
 local pgc_start_run = Game.start_run
 function Game:start_run(args)
   local ret = pgc_start_run(self, args)
+  if not (args and args.savetext) then
+    G.GAME.poke_master_mode = (PGC.config and PGC.config.master_mode) == true or nil
+  end
+  if poke_gym_sync_mode then poke_gym_sync_mode() end
+  if poke_hp_sync then poke_hp_sync() end
+  if poke_rare_candy_sync then poke_rare_candy_sync() end
+  if poke_league_enter_endless then poke_league_enter_endless() end
   if poke_league_migrate_keys then poke_league_migrate_keys() end
+  if poke_voucher_counts_backfill then poke_voucher_counts_backfill() end
+  if poke_restore_pokermon_jokers then poke_restore_pokermon_jokers() end
   return ret
 end

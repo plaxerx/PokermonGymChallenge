@@ -1,67 +1,4 @@
--- Changes to Pokermon's own content, applied additively.
-
-local function centre(key)
-  return G.P_CENTERS and G.P_CENTERS[key]
-end
-
--- ---------------------------------------------------------------- Suicune
--- Suicune purifies water.
-local suicune = centre('j_poke_suicune')
-if suicune then
-  suicune.config = { extra = { percent = 10 } }
-  suicune.loc_vars = function(self, info_queue, center)
-    return { vars = { (center.ability.extra and center.ability.extra.percent) or 10 } }
-  end
-  suicune.calculate = function(self, card, context)
-    if context.joker_main and SMODS.get_scoring_parameter then
-      local c = SMODS.get_scoring_parameter('chips')
-      local m = SMODS.get_scoring_parameter('mult')
-      if type(c) == 'number' and type(m) == 'number' then
-        local pct = (card.ability.extra and card.ability.extra.percent) or 10
-        -- Moving each side p% toward the mean is a transfer of (chips-mult)/2*p.
-        local transfer = math.floor((c - m) / 2 * (pct / 100) + 0.5)
-        if transfer ~= 0 then
-          return { chips = -transfer, mult = transfer, card = card,
-                   message = localize('poke_balance'), colour = G.C.PURPLE }
-        end
-      end
-    end
-  end
-  suicune.attributes = { 'chips', 'mult' }
-end
-
--- --------------------------------------------------------- Mega Mewtwo Y
--- Perkeo, transcribed from vanilla card.lua including the getAmt()-weighted poll.
-local mmy = centre('j_poke_mega_mewtwo_y')
-if mmy then
-  local inner = mmy.calculate
-  mmy.calculate = function(self, card, context)
-    if context.ending_shop and not context.blueprint and G.consumeables.cards[1] then
-      G.E_MANAGER:add_event(Event({ func = function()
-        local total, checked, chosen = 0, 0, nil
-        for i = 1, #G.consumeables.cards do
-          total = total + G.consumeables.cards[i]:getAmt()
-        end
-        local poll = pseudorandom(pseudoseed('pgc_mega_mewtwo_y')) * total
-        for i = 1, #G.consumeables.cards do
-          checked = checked + G.consumeables.cards[i]:getAmt()
-          if checked >= poll then chosen = G.consumeables.cards[i] break end
-        end
-        if chosen then
-          local copy = copy_card(chosen, nil, nil, nil, true)
-          copy.ability.amt = 1
-          copy:set_edition({ negative = true }, true)
-          copy:add_to_deck()
-          G.consumeables:emplace(copy)
-        end
-        return true
-      end }))
-      card_eval_status_text(card, 'extra', nil, nil, nil,
-                            { message = localize('k_duplicated_ex') })
-    end
-    return inner and inner(self, card, context)
-  end
-end
+-- League hooks into Pokermon helpers and the vanilla voucher pool.
 
 -- ------------------------------------------------------- Pokermon helpers
 -- Type stickers change a Joker's matchup mid-ante.
@@ -73,24 +10,44 @@ if pokermon and pokermon.apply_type_sticker then
   end
 end
 
--- Reroll and -1 Ante vouchers are pulled from the shop on a Ball stake run: you battle who you must.
+-- Boss reroll and -1 Ante vouchers are pulled from the shop on a Ball stake run: each ante's Boss is its gym.
+-- Endless draws its Leaders at random, so they return past the ninth region (ante 118); -1 Ante from ante 120.
+-- Each value is the last ante the voucher stays held back.
 POKE_EXCLUDED_VOUCHERS = {
-  'v_reroll_surplus', 'v_reroll_glut',
-  'v_directors_cut', 'v_retcon',
-  'v_hieroglyph', 'v_petroglyph',
+  v_directors_cut = POKE_LEAGUE_LAST_ANTE, v_retcon = POKE_LEAGUE_LAST_ANTE,
+  v_hieroglyph = POKE_LEAGUE_LAST_ANTE + 2, v_petroglyph = POKE_LEAGUE_LAST_ANTE + 2,
 }
 
-for _, key in ipairs(POKE_EXCLUDED_VOUCHERS) do
+--- Whether a League run still holds this voucher back from the shop.
+poke_voucher_held_back = function(key)
+  local after = POKE_EXCLUDED_VOUCHERS[key]
+  local rr = G.GAME and G.GAME.round_resets
+  return after ~= nil and G.GAME and G.GAME.modifiers and G.GAME.modifiers.poke_league
+    and not (rr and rr.ante > after) or false
+end
+
+for key in pairs(POKE_EXCLUDED_VOUCHERS) do
   local center = G.P_CENTERS and G.P_CENTERS[key]
   if center and not center.poke_pool_gated then
     center.poke_pool_gated = true
     local inner_in_pool = center.in_pool
     center.in_pool = function(self, args)
-      if G.GAME and G.GAME.modifiers and G.GAME.modifiers.poke_league then
-        return false
-      end
+      if poke_voucher_held_back(key) then return false end
       if type(inner_in_pool) == 'function' then return inner_in_pool(self, args) end
       return true
+    end
+  end
+end
+
+-- Saved Suicunes from the old Gym Challenge rework carry { percent = 10 }; they get Pokermon's own config back.
+poke_restore_pokermon_jokers = function()
+  for _, name in ipairs({ 'jokers', 'shop_jokers', 'pack_cards' }) do
+    local area = G[name]
+    for _, card in ipairs(area and area.cards or {}) do
+      local extra = card.config and card.config.center_key == 'j_poke_suicune' and card.ability and card.ability.extra
+      if type(extra) == 'table' and extra.chips_max == nil then
+        card.ability.extra = copy_table(card.config.center.config.extra)
+      end
     end
   end
 end

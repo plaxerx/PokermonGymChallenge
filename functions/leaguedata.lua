@@ -202,29 +202,87 @@ POKE_LEAGUE_ROSTER = {
   } },
 }
 
+--- Nuzlocke Mode's effect per Leader: no repeat within a region, each picked for the Leader's type or signature move.
+POKE_MASTER_EFFECTS = {
+  -- Kanto
+  g1brock = "rock_tomb",      g1misty = "rain_dance",    g1surge = "paralyse",
+  g1erika = "leech_seed",     g1koga = "poison",         g1sabrina = "focus",
+  g1blaine = "burn",          g1giovanni = "leech",      g1lorelei = "frostbite",
+  g1bruno = "counter",        g1agatha = "mean_look",    g1lance = "outrage",
+  g1blue = "whirlwind",
+  -- Johto
+  g2falkner = "sand_attack",  g2bugsy = "swarm",         g2whitney = "attract",
+  g2morty = "sleep",          g2chuck = "constrict",     g2jasmine = "iron_defense",
+  g2pryce = "freeze",         g2clair = "outrage",       g2will = "trick",
+  g2koga = "poison",          g2bruno = "counter",       g2karen = "torment",
+  g2lance = "truant",
+  -- Hoenn
+  g3roxanne = "rock_tomb",    g3brawly = "weaken",       g3wattson = "paralyse",
+  g3flannery = "burn",        g3norman = "truant",       g3winona = "whirlwind",
+  g3tateliza = "double_team", g3wallace = "rain_dance",  g3sidney = "taunt",
+  g3phoebe = "curse",         g3glacia = "frostbite",    g3drake = "outrage",
+  g3steven = "seal_diamonds",
+  -- Sinnoh
+  g4roark = "stealth_rock",   g4gardenia = "wither",     g4maylene = "focus",
+  g4wake = "drought",         g4fantina = "perish_song", g4byron = "fortress",
+  g4candice = "frostbite",    g4volkner = "paralyse",    g4aaron = "swarm",
+  g4bertha = "sand_attack",   g4flint = "sunny_day",     g4lucian = "trick_room",
+  g4cynthia = "outrage",
+  -- Unova
+  g5cilan = "leech_seed",     g5lenora = "counter",      g5burgh = "sticky_web",
+  g5elesa = "paralyse",       g5clay = "sand_attack",    g5skyla = "whirlwind",
+  g5brycen = "freeze",        g5drayden = "outrage",     g5shauntal = "spite",
+  g5grimsley = "leech",       g5caitlin = "sleep",       g5marshal = "constrict",
+  g5alder = "sunny_day",
+  -- Kalos
+  g6viola = "sticky_web",     g6grant = "rock_tomb",     g6korrina = "weaken",
+  g6ramos = "leech_seed",     g6clemont = "paralyse",    g6valerie = "attract",
+  g6olympia = "gravity",      g6wulfric = "freeze",      g6malva = "burn",
+  g6siebold = "rain_dance",   g6wikstrom = "seal_spades", g6drasna = "outrage",
+  g6diantha = "trick_room",
+  -- Alola
+  g7ilima = "encore",         g7lana = "confuse",        g7kiawe = "burn",
+  g7mallow = "wither",        g7sophocles = "paralyse",  g7acerola = "shroud",
+  g7mina = "attract",         g7hapu = "sand_attack",    g7hala = "weaken",
+  g7olivia = "stealth_rock",  g7nanu = "embargo",        g7kahili = "whirlwind",
+  g7kukui = "taunt",
+  -- Galar
+  g8milo = "sleep",           g8nessa = "rain_dance",    g8kabu = "smokescreen",
+  g8bea = "counter",          g8allister = "mean_look",  g8opal = "attract",
+  g8melony = "frostbite",     g8raihan = "sand_attack",  g8marnie = "taunt",
+  g8hop = "imprison",         g8bede = "trick_room",     g8gordie = "stealth_rock",
+  g8leon = "gigantamax",
+  -- Paldea
+  g9katy = "swarm",           g9brassius = "leech_seed", g9iono = "paralyse",
+  g9kofu = "bind",            g9larry = "truant",        g9ryme = "perish_song",
+  g9tulip = "trick",          g9grusha = "frostbite",    g9rika = "haze",
+  g9poppy = "iron_defense",   g9larrye = "whirlwind",    g9hassel = "outrage",
+  g9geeta = "embargo",
+}
+
 -- Trainer classes for the Small and Big Blinds.
 POKE_TRAINER_CLASSES = {
   Normal   = { "Youngster",        "Rich Boy" },
-  Fire     = { "Kindler",          "Firebreather" },
+  Fire     = { "Kindler",          "Magma Grunt" },
   Water    = { "Tuber",            "Swimmer" },
   Electric = { "Guitarist",        "Engineer" },
-  Grass    = { "Aroma Lady",       "Gardener" },
-  Ice      = { "Skier",            "Snowboarder" },
+  Grass    = { "Picnicker",        "Aroma Lady" },
+  Ice      = { "Skier",            "Boarder" },
   Fighting = { "Battle Girl",      "Black Belt" },
-  Poison   = { "Punk",             "Biker" },
-  Ground   = { "Worker",           "Hiker" },
-  Flying   = { "Bird Keeper",      "Pilot" },
-  Psychic  = { "Medium",           "Psychic" },
+  Poison   = { "Ninja Boy",        "Biker" },
+  Ground   = { "Ruin Maniac",      "Hiker" },
+  Flying   = { "Bird Keeper",      "Triathlete" },
+  Psychic  = { "Juggler",          "Psychic" },
   Bug      = { "Bug Catcher",      "Bug Maniac" },
-  Rock     = { "Collector",        "Ruin Maniac" },
+  Rock     = { "Camper",           "Fossil Maniac" },
   Ghost    = { "Channeler",        "Hex Maniac" },
-  Dragon   = { "Dragon Tamer",     "Veteran" },
-  Dark     = { "Delinquent",       "Roughneck" },
-  Steel    = { "Worker",           "Scientist" },
-  Fairy    = { "Fairy Tale Girl",  "Beauty" },
+  Dragon   = { "Dragon Tamer",     "Ace Trainer" },
+  Dark     = { "Aqua Grunt",       "Rocket Grunt" },
+  Steel    = { "Super Nerd",       "Scientist" },
+  Fairy    = { "Lass",             "Beauty" },
 }
 
---- Column of each type in AtlasTrainerBlinds.
+--- Order of each type in AtlasTrainerBlinds, two rows apiece.
 POKE_TYPE_CHIP_COL = {
   Normal = 0, Fire = 1, Water = 2, Electric = 3, Grass = 4, Ice = 5,
   Fighting = 6, Poison = 7, Ground = 8, Flying = 9, Psychic = 10, Bug = 11,

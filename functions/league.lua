@@ -136,13 +136,25 @@ poke_league_credit_team = function()
   return n
 end
 
+--- Jokers kept at every region clear: one, plus one per Day Care redeemed.
+poke_league_jokers_kept = function()
+  return 1 + ((G.GAME and G.GAME.poke_daycare) or 0)
+end
+
+--- The carry-over line, naming the Day Care count once one is redeemed.
+poke_league_keep_line = function()
+  local n = poke_league_jokers_kept()
+  if n <= 1 then return localize('poke_gen_tip_2') end
+  return localize('poke_gen_tip_2_daycare'):format(n)
+end
+
 --- Run the transition into a new generation.
 poke_league_advance = function(step)
   local gen = poke_league_gen_for_step(step)
   local region = POKE_LEAGUE_ROSTER[gen]
   local credited = poke_league_credit_team()
-  local jokers = poke_league_cull(G.jokers, 1 + (G.GAME.poke_daycare or 0))
-  G.GAME.poke_daycare = 0
+  poke_league_record_regions(step)
+  local jokers = poke_league_cull(G.jokers, poke_league_jokers_kept())
   local consumables = poke_league_cull(G.consumeables)
   local kept, refilled = poke_league_reset_deck()
   local banned = poke_league_ban_hands(step)
@@ -251,19 +263,47 @@ poke_league_reset_deck = function()
   return kept, refilled
 end
 
---- The banned hand HM Case would return: the most played one.
+-- Steamodded's weighted pools count an enhancement already in the deck as used, and once every
+-- enhancement is used the shop sells a card with no rank or suit. Enhancements repeat, as in vanilla.
+local add_to_pool_ref = SMODS.add_to_pool
+function SMODS.add_to_pool(obj, args)
+  local ok, opts = add_to_pool_ref(obj, args)
+  if type(obj) == 'table' and obj.set == 'Enhanced' then
+    local repeatable = { allow_duplicates = true }
+    for k, v in pairs(opts or {}) do
+      if repeatable[k] == nil then repeatable[k] = v end
+    end
+    return ok, repeatable
+  end
+  return ok, opts
+end
+
+-- A blank card already in a saved run is dealt a rank and suit when the run loads.
+local start_run_ref = Game.start_run
+function Game:start_run(args)
+  local ret = start_run_ref(self, args)
+  for _, card in ipairs(G.playing_cards or {}) do
+    local base = card.base
+    if base and not (base.value and SMODS.Ranks[base.value] and base.suit and SMODS.Suits[base.suit]) then
+      card:set_base(pseudorandom_element(G.P_CARDS, pseudoseed('pgc_blank')))
+    end
+  end
+  return ret
+end
+
+--- The banned hand HM Case would return: the least played one.
 poke_league_hm_target = function()
   local best, played
   for _, name in ipairs(G.handlist) do
-    if poke_league_hand_banned(name) and (not played or G.GAME.hands[name].played > played) then
+    if poke_league_hand_banned(name) and (not played or G.GAME.hands[name].played < played) then
       best, played = name, G.GAME.hands[name].played
     end
   end
   return best
 end
 
---- Hands the League no longer allows: the run's N most played, N being the New Gen+ count.
-poke_league_ban_hands = function(step)
+--- The run's N most played hands, skipping HM Case returns: the bans a region of step N applies.
+local function ban_ranking(step)
   local ranked = {}
   for i, name in ipairs(G.handlist) do
     local hand = G.GAME.hands[name]
@@ -279,7 +319,19 @@ poke_league_ban_hands = function(step)
     banned[ranked[i].name] = true
     list[#list + 1] = ranked[i].name
   end
+  return banned, list
+end
+
+--- Hands the League no longer allows: the run's N most played, N being the New Gen+ count.
+poke_league_ban_hands = function(step)
+  local banned, list = ban_ranking(step)
   G.GAME.poke_banned_hands = banned
+  return list
+end
+
+--- The bans a region of step N would apply, without applying them.
+poke_league_ban_preview = function(step)
+  local _, list = ban_ranking(step)
   return list
 end
 
@@ -307,9 +359,50 @@ poke_league_money_settle = function()
   if over > 0 then ease_dollars(-over) end
 end
 
+-- The Ball stakes a region record numbers, and each one's row on the numbered sticker sheet.
+POKE_BALL_STAKE_ROWS = { stake_pgc_pokeball = 0, stake_pgc_greatball = 1, stake_pgc_ultraball = 2, stake_pgc_masterball = 3 }
+
+--- Records how many regions this run has cleared, per deck and sleeve, at the run's Ball stake.
+poke_league_record_regions = function(regions)
+  local seeded_ok = SMODS and SMODS.config and SMODS.config.seeded_unlocks
+  if (G.GAME.seeded or G.GAME.challenge) and not seeded_ok then return end
+  local stake = SMODS.stake_from_index and SMODS.stake_from_index(G.GAME.stake)
+  if not (stake and POKE_BALL_STAKE_ROWS[stake]) then return end
+  local profile = G.PROFILES[G.SETTINGS.profile]
+  profile.pgc_regions = profile.pgc_regions or {}
+  local book = profile.pgc_regions
+  book.decks, book.sleeves = book.decks or {}, book.sleeves or {}
+  local function bump(tbl, key)
+    if not key then return end
+    tbl[key] = tbl[key] or {}
+    tbl[key][stake] = math.max(tbl[key][stake] or 0, regions)
+  end
+  local back = G.GAME.selected_back and G.GAME.selected_back.effect and G.GAME.selected_back.effect.center
+  bump(book.decks, back and back.key)
+  if G.GAME.selected_sleeve and G.GAME.selected_sleeve ~= 'sleeve_casl_none' then bump(book.sleeves, G.GAME.selected_sleeve) end
+  -- The profile, where deck records live, is written by save_progress; save_settings only writes settings.
+  G:save_progress()
+end
+
+--- Past the ninth Champion the League's rules lift: no bans, no challenges, and the full clear is recorded.
+poke_league_enter_endless = function()
+  if not (G.GAME and G.GAME.modifiers and G.GAME.modifiers.poke_league) then return end
+  if G.GAME.poke_endless_started then return end
+  if ((G.GAME.round_resets and G.GAME.round_resets.ante) or 0) <= POKE_LEAGUE_LAST_ANTE then return end
+  G.GAME.poke_endless_started = true
+  G.GAME.poke_banned_hands = {}
+  G.GAME.poke_challenges = {}
+  if SMODS.recalc_debuff and G.GAME.blind then
+    for _, card in ipairs(G.playing_cards or {}) do SMODS.recalc_debuff(card) end
+    for _, card in ipairs((G.jokers and G.jokers.cards) or {}) do SMODS.recalc_debuff(card) end
+  end
+  poke_league_record_regions(POKE_LEAGUE_GENS)
+end
+
 --- Fire the transition when the ante crosses into a new generation.
 poke_league_check_advance = function()
   if not (G.GAME and G.GAME.modifiers and G.GAME.modifiers.poke_league) then return end
+  poke_league_enter_endless()
   -- Nine regions and no more.
   local step = math.min(POKE_LEAGUE_GENS - 1, poke_league_step())
   local applied = G.GAME.poke_gen_step_applied or 0
@@ -325,7 +418,9 @@ end
 poke_hud_label_sync = function()
   if not G.GAME then return end
   local league = G.GAME.modifiers and G.GAME.modifiers.poke_league
-  local label = (league and poke_league_generation)
+  local ante = G.GAME.round_resets and G.GAME.round_resets.ante or 1
+  local label = (league and ante > POKE_LEAGUE_LAST_ANTE) and localize('b_endless')
+    or (league and poke_league_generation)
     and (localize('poke_hud_gen') .. ' ' .. tostring(poke_league_generation()))
     or localize('k_ante')
   G.GAME.poke_hud_gen_label = label   -- kept for save inspection only
@@ -414,18 +509,9 @@ poke_gen_button = function()
   })
   -- UIBox_button returns a wrapper whose FIRST child carries `hover = true`.
   local hot = node.nodes and node.nodes[1] or node
-  hot.config.h_popup = create_popup_UIBox_tooltip({
-    title = poke_league_next_label and poke_league_next_label() or localize('b_endless'),
-    text = {
-      localize('poke_gen_tip_1'),
-      localize('poke_gen_tip_2'),
-      localize('poke_gen_tip_2b'),
-      localize('poke_gen_tip_3'),
-      localize('poke_gen_tip_4'),
-      localize('poke_gen_tip_5'),
-      localize('poke_gen_tip_6'),
-    },
-  })
+  local lines = poke_league_transition_lines()
+  lines[#lines + 1] = localize('poke_gen_tip_6')
+  hot.config.h_popup = poke_league_popup(poke_league_next_label and poke_league_next_label() or localize('b_endless'), lines)
   hot.config.h_popup_config = { align = 'tm', offset = { x = 0, y = -0.1 }, parent = hot }
   return node
 end
@@ -485,6 +571,11 @@ poke_league_migrate_keys = function()
     end
   end
 
+  -- A redeemed Day Care always counts at least once, even where a save holds a zeroed count.
+  if G.GAME.used_vouchers and G.GAME.used_vouchers.v_pgc_daycare and (G.GAME.poke_daycare or 0) == 0 then
+    G.GAME.poke_daycare = 1
+  end
+
   if moved > 0 or dropped > 0 then
     sendDebugMessage(('Gym Challenge: migrated %d Blind key(s), dropped %d')
       :format(moved, dropped))
@@ -495,7 +586,8 @@ end
 poke_league_transition_pending = function()
   if not (G.GAME and G.GAME.modifiers and G.GAME.modifiers.poke_league) then return false end
   local step = poke_league_step()
-  return step > 0 and (G.GAME.poke_gen_step_applied or 0) < step
+  -- Past the ninth region there is no next one to cross into, so Endless cashes out normally.
+  return step > 0 and step < POKE_LEAGUE_GENS and (G.GAME.poke_gen_step_applied or 0) < step
 end
 
 -- Relabel the Cash Out button when pressing it will end the region.
@@ -516,23 +608,56 @@ poke_cash_out_popup = function()
   for _, box in ipairs(G.I.UIBOX) do
     local node = box.get_UIE_by_ID and box:get_UIE_by_ID('cash_out_button')
     if node and node.config and not node.config.h_popup then
-      node.config.h_popup = create_popup_UIBox_tooltip({
-        title = localize('poke_cash_out_warn'),
-        text = poke_league_transition_lines(),
-      })
+      node.config.h_popup = poke_league_popup(localize('poke_cash_out_warn'), poke_league_transition_lines())
       node.config.h_popup_config = { align = 'tm', offset = { x = 0, y = -0.1 }, parent = node }
       return true
     end
   end
 end
 
---- The lines shown on the New Gen+ button and on the Cash Out button.
+-- Text scale for the region-end popup; vanilla tooltips use 1.25, which overflows the box with this many lines.
+POKE_POPUP_SCALE = 0.95
+
+--- A tooltip in vanilla's red-and-white frame, at the smaller text scale.
+poke_league_popup = function(title, lines)
+  local rows = { { n = G.UIT.R, config = { align = 'cm', padding = 0.03 }, nodes = {
+    { n = G.UIT.T, config = { text = title, colour = G.C.UI.TEXT_DARK, scale = 0.36 } } } } }
+  for _, line in ipairs(lines) do
+    rows[#rows + 1] = { n = G.UIT.R, config = { align = 'cm', padding = 0.02 },
+      nodes = SMODS.localize_box(loc_parse_string(line), { scale = POKE_POPUP_SCALE }) }
+  end
+  return { n = G.UIT.ROOT, config = { align = 'cm', padding = 0.05, r = 0.1, colour = G.C.RED, emboss = 0.05 }, nodes = {
+    { n = G.UIT.C, config = { align = 'cm', padding = 0.05, r = 0.1, colour = G.C.WHITE, emboss = 0.05 }, nodes = rows } } }
+end
+
+local function plain(x)
+  x = (to_number and to_number(x)) or x
+  return type(x) == 'number' and x or 0
+end
+
+--- The lines shown on the New Gen+ button and on the Cash Out button, with this run's numbers.
 poke_league_transition_lines = function()
+  -- The next region is always one past the last one applied, however far the ante counter has moved.
+  local step = math.min(POKE_LEAGUE_GENS - 1, (G.GAME.poke_gen_step_applied or 0) + 1)
+  local roster = POKE_LEAGUE_ROSTER[poke_league_gen_for_step(step)]
+  local cap = poke_league_money_allowance(step)
+  local cash = plain(G.GAME.dollars) + plain(G.GAME.current_round and G.GAME.current_round.dollars)
+  local bans = poke_league_ban_preview(step)
+  local added = {}
+  for _, name in ipairs(bans) do
+    if not poke_league_hand_banned(name) then added[#added + 1] = localize(name, 'poker_hands') end
+  end
+  local ban_line = #added > 0 and localize('poke_gen_tip_bans'):format(#bans, table.concat(added, ', '))
+    or localize('poke_gen_tip_bans_same'):format(#bans)
   return {
-    localize('poke_gen_tip_1'), localize('poke_gen_tip_2'),
+    roster and localize('poke_gen_tip_region'):format(roster.region) or localize('poke_gen_tip_1'),
+    poke_league_keep_line(),
     localize('poke_gen_tip_2b'),
-    localize('poke_gen_tip_3'), localize('poke_gen_tip_4'),
-    localize('poke_gen_tip_4b'), localize('poke_gen_tip_4c'), localize('poke_gen_tip_4d'),
+    localize('poke_gen_tip_money'):format(cap, math.floor(math.max(0, math.min(cash, cap)))),
+    localize('poke_gen_tip_4'),
+    localize('poke_gen_tip_4b'),
+    ban_line,
+    localize('poke_gen_tip_4d'),
     localize('poke_gen_tip_5'),
   }
 end
@@ -543,7 +668,7 @@ POKE_VANILLA_BLIND_NAMES = nil
 -- Small and Big Blind CHIPS for the ante, alongside their names.
 POKE_VANILLA_BLIND_CHIPS = nil
 
-poke_blind_chips_sync = function(entry)
+poke_blind_chips_sync = function(entry, small_type, big_type)
   local small, big = G.P_BLINDS and G.P_BLINDS.bl_small, G.P_BLINDS and G.P_BLINDS.bl_big
   if not (small and big) then return end
 
@@ -553,7 +678,9 @@ poke_blind_chips_sync = function(entry)
   }
 
   local col = entry and POKE_TYPE_CHIP_COL and POKE_TYPE_CHIP_COL[entry.gym_type]
-  if not col then
+  local col_small = small_type and POKE_TYPE_CHIP_COL[small_type] or col
+  local col_big = big_type and POKE_TYPE_CHIP_COL[big_type] or col
+  if not (col_small and col_big) then
     small.atlas, small.pos = POKE_VANILLA_BLIND_CHIPS.small.atlas, POKE_VANILLA_BLIND_CHIPS.small.pos
     big.atlas,   big.pos   = POKE_VANILLA_BLIND_CHIPS.big.atlas,   POKE_VANILLA_BLIND_CHIPS.big.pos
     return
@@ -561,8 +688,8 @@ poke_blind_chips_sync = function(entry)
 
   local prefix = (SMODS.current_mod and SMODS.current_mod.prefix) or 'pgc'
   local atlas = prefix .. '_AtlasTrainerBlinds'
-  small.atlas, small.pos = atlas, { x = col, y = 0 }
-  big.atlas,   big.pos   = atlas, { x = col, y = 1 }
+  small.atlas, small.pos = atlas, { x = 0, y = col_small * 2 }
+  big.atlas,   big.pos   = atlas, { x = 0, y = col_big * 2 + 1 }
 end
 
 poke_blind_names_sync = function()
@@ -593,6 +720,17 @@ poke_blind_names_sync = function()
     desc.bl_small.name = POKE_VANILLA_BLIND_NAMES.small
     desc.bl_big.name   = poke_crowd_name() or POKE_VANILLA_BLIND_NAMES.big
     poke_blind_chips_sync(nil)
+    return
+  end
+
+  -- Endless trainers are their own random types, independent of the Leader they precede.
+  -- Called directly: `f and f()` would keep only the first of its two returns.
+  local small_type, big_type
+  if poke_endless_trainer_types then small_type, big_type = poke_endless_trainer_types(G.GAME.round_resets.ante) end
+  if small_type and big_type then
+    poke_blind_chips_sync(entry, small_type, big_type)
+    desc.bl_small.name = POKE_TRAINER_CLASSES[small_type][1]
+    desc.bl_big.name   = POKE_TRAINER_CLASSES[big_type][2]
     return
   end
 

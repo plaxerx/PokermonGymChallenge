@@ -27,6 +27,8 @@ POKE_DYNAMAX_MULT = 3
 POKE_ROCKET_MARKUP = 1.5
 POKE_WILD_REROLL = 2
 POKE_OBEDIENCE_BASE = 3
+POKE_UNCOMMON_VOUCHER_ODDS = 0.10
+POKE_HIDDEN_POWER_SHARE = 0.5
 POKE_RARE_VOUCHER_ODDS = 0.09
 POKE_GS_VOUCHER_ODDS = 0.01
 POKE_LEGENDARY_BASE_RATE = 0.003
@@ -240,9 +242,9 @@ poke_challenge_blind_sync = function(entry)
     head = 'Type changes {C:attention}every hand'
   end
   if head then
-    local fx = poke_gym_effect(entry.effect)
+    local fx = poke_gym_effect(poke_gym_effect_key(entry))
     if fx then head = head .. '{C:inactive}: {C:' .. (fx.colour or 'attention') .. '}' .. fx.status end
-    swap_first_line(key, head)
+    swap_first_line(poke_gym_desc_key and poke_gym_desc_key(entry, key) or key, head)
   end
 end
 
@@ -496,19 +498,32 @@ local function vouchers_exhausted()
   return true
 end
 
---- 1% GS Ball, 9% rare, 90% common; an empty tier falls through to the next one that has stock.
+--- 1% GS Ball, 9% rare, 10% uncommon, 80% common; an empty tier falls through to the next one that has stock.
 local function pick_league_voucher(taken, seed)
-  local gs, rare, common = {}, {}, {}
+  local gs, rare, uncommon, common, hidden = {}, {}, {}, {}, {}
   for _, v in ipairs(G.P_CENTER_POOLS.Voucher) do
-    if v.poke_league_voucher and not taken[v.key] and (not v.poke_eligible or v.poke_eligible()) then
-      local list = v.poke_gs and gs or v.poke_rare and rare or common
+    local spent = (v.poke_single and G.GAME.used_vouchers[v.key])
+      or (v.poke_cap and poke_voucher_count and poke_voucher_count(v.key) >= v.poke_cap)
+      -- Endless offers only what is left to finish; the uncapped region vouchers stop.
+      or (v.poke_regions_only and current_ante() > POKE_LEAGUE_LAST_ANTE)
+    if v.poke_league_voucher and not taken[v.key] and not spent and (not v.poke_eligible or v.poke_eligible()) then
+      local list = v.poke_gs and gs or v.poke_rare and rare or v.poke_uncommon and uncommon
+        or v.poke_hidden_power and hidden or common
       list[#list + 1] = v.key
     end
   end
+  -- Half of the common tier is Hidden Power while any remain unredeemed.
+  if #hidden > 0 and (#common == 0 or pseudorandom(pseudoseed(seed .. '_hidden')) < POKE_HIDDEN_POWER_SHARE) then
+    common = hidden
+  end
   local roll = pseudorandom(pseudoseed(seed .. '_rarity'))
-  local order = roll < POKE_GS_VOUCHER_ODDS and { gs, common, rare }
-    or roll < POKE_GS_VOUCHER_ODDS + POKE_RARE_VOUCHER_ODDS and { rare, common, gs }
-    or { common, rare, gs }
+  local gs_top = POKE_GS_VOUCHER_ODDS
+  local rare_top = gs_top + POKE_RARE_VOUCHER_ODDS
+  local uncommon_top = rare_top + POKE_UNCOMMON_VOUCHER_ODDS
+  local order = roll < gs_top and { gs, common, uncommon, rare }
+    or roll < rare_top and { rare, uncommon, common, gs }
+    or roll < uncommon_top and { uncommon, common, rare, gs }
+    or { common, uncommon, rare, gs }
   for _, pool in ipairs(order) do
     if #pool > 0 then return pseudorandom_element(pool, pseudoseed(seed)) end
   end
@@ -542,6 +557,8 @@ SMODS.get_next_vouchers = function(vouchers)
     vouchers[#vouchers + 1] = key
     vouchers.spawn[key] = true
   end
+  -- Once the League's vouchers run out, the shop falls back to vanilla's Blank.
+  if #vouchers == 0 then return next_vouchers_ref(vouchers) end
   return vouchers
 end
 
@@ -554,10 +571,40 @@ function get_next_voucher_key(from_tag)
   return next_voucher_key_ref(from_tag)
 end
 
--- Partner Ribbon: copies go straight to the original add_tag, so a copy is never copied.
+-- Tags answering another tag being added (Double Tag) mark what they create as an echo while it is added.
+local tag_reacting = 0
+local tag_apply_ref = Tag.apply_to_run
+function Tag:apply_to_run(context)
+  if not (context and context.type == 'tag_add') then return tag_apply_ref(self, context) end
+  tag_reacting = tag_reacting + 1
+  local ret = tag_apply_ref(self, context)
+  tag_reacting = tag_reacting - 1
+  return ret
+end
+
+local tag_echo = 0
+local tag_yep_ref = Tag.yep
+function Tag:yep(message, colour, func)
+  if tag_reacting > 0 and type(func) == 'function' then
+    local inner = func
+    func = function(...)
+      tag_echo = tag_echo + 1
+      local ret = inner(...)
+      tag_echo = tag_echo - 1
+      return ret
+    end
+  end
+  return tag_yep_ref(self, message, colour, func)
+end
+
+-- Tags Double Tag itself refuses to copy (tag.lua); Ribbon leaves them single too, so doubling never stacks.
+local RIBBON_SKIPS = { tag_double = true, tag_poke_jirachi_tag = true }
+
+-- Partner Ribbon: copies only the tag you were given, never a copy, a Double Tag echo or a duplicator.
 local add_tag_ref = add_tag
 function add_tag(tag)
-  local copies = not tag.from_load and G.GAME and G.GAME.poke_tag_copies or 0
+  local copies = not tag.from_load and tag_echo == 0 and not RIBBON_SKIPS[tag.key]
+    and G.GAME and G.GAME.poke_tag_copies or 0
   add_tag_ref(tag)
   for _ = 1, copies do
     local copy = Tag(tag.key, false, tag.ability and tag.ability.blind_type)
@@ -577,4 +624,58 @@ pokermon.level_evo = function(self, card, context, forced_key)
     card.ability.poke_candy_eaten = candy
   end
   return level_evo_ref(self, card, context, forced_key)
+end
+
+-- Each Rare Candy also cuts a trigger evolution's target (money earned, cards played...) by a quarter, the share one
+-- round is of the usual four, and never below a quarter of the original.
+POKE_RARE_CANDY_CUT = 0.25
+
+poke_rare_candy_factor = function()
+  local candy = G.GAME and G.GAME.poke_rare_candy or 0
+  return math.max(POKE_RARE_CANDY_CUT, 1 - POKE_RARE_CANDY_CUT * candy)
+end
+
+--- A target cut by f: counts round up and stay at least 1; a fractional target (an X Mult goal) shrinks above X1.
+local function candy_target(target, f)
+  if f >= 1 or type(target) ~= 'number' or target <= 1 then return target end
+  if target % 1 ~= 0 then return 1 + (target - 1) * f end
+  return math.max(1, math.ceil(target * f))
+end
+
+-- evo_rqmt as each Pokemon shipped, read before the first cut.
+local CANDY_BASE = {}
+
+--- Rewrites every Pokemon's evo_rqmt for this run's Rare Candy; descriptions read the same value, so they follow.
+poke_rare_candy_sync = function()
+  local f = poke_rare_candy_factor()
+  for key, center in pairs(G.P_CENTERS) do
+    if center.set == 'Joker' and type(center.config) == 'table' and type(center.config.evo_rqmt) == 'number' then
+      if CANDY_BASE[key] == nil then CANDY_BASE[key] = center.config.evo_rqmt end
+      center.config.evo_rqmt = candy_target(CANDY_BASE[key], f)
+    end
+  end
+end
+
+-- Targets passed as literals or per-card values rather than evo_rqmt, which poke_rare_candy_sync has already cut.
+local scaling_evo_ref = pokermon.scaling_evo
+pokermon.scaling_evo = function(self, card, context, forced_key, current, target, evo_message)
+  if not (self and self.config and target == self.config.evo_rqmt) then
+    target = candy_target(target, poke_rare_candy_factor())
+  end
+  return scaling_evo_ref(self, card, context, forced_key, current, target, evo_message)
+end
+
+-- Deck-share evolutions (Chansey's 25% Lucky cards) take the same cut on their share or count.
+for _, name in ipairs({ 'deck_suit_evo', 'deck_enhance_evo', 'deck_seal_evo' }) do
+  local ref = pokermon[name]
+  if ref then
+    pokermon[name] = function(self, card, context, forced_key, kind, percentage, flat)
+      local f = poke_rare_candy_factor()
+      if f < 1 then
+        percentage = type(percentage) == 'number' and percentage * f or percentage
+        flat = type(flat) == 'number' and math.max(1, math.ceil(flat * f)) or flat
+      end
+      return ref(self, card, context, forced_key, kind, percentage, flat)
+    end
+  end
 end
